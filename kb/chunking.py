@@ -17,7 +17,7 @@ import re
 from .crawl import load_pages
 
 _HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
-_FENCE = re.compile(r"^```")
+_FENCE = re.compile(r"^(`{3,})(.*)$")
 
 
 def fixed_chunks(page: dict, size: int = 1200, overlap: int = 200) -> list[dict]:
@@ -45,8 +45,86 @@ def heading_chunks(page: dict, max_chars: int = 2000) -> list[dict]:
         most ~max_chars, each piece keeping the same breadcrumb.
       * Chunk text = breadcrumb + "\\n\\n" + body. Use _chunk() to build the dict.
     """
-    # Part 2 — TODO: walk the lines, track the heading path, flush a chunk per section
-    raise NotImplementedError("TODO(Part 2): walk the lines, track the heading path, flush a chunk per section")
+    if max_chars <= 0:
+        raise ValueError("max_chars must be positive")
+
+    title = page["title"]
+    chunks = []
+    path: list[tuple[int, str]] = []
+    lines: list[str] = []
+    fence_width = 0
+
+    def flush() -> None:
+        body = "\n".join(lines).strip("\n")
+        lines.clear()
+        if not body.strip():
+            return
+        breadcrumb = " > ".join([title] + [heading for _, heading in path])
+        for piece in _split_body(body, max_chars):
+            chunks.append(_chunk(page, len(chunks), breadcrumb, f"{breadcrumb}\n\n{piece}"))
+
+    for line in page["markdown"].splitlines():
+        fence_width = _fence_width(line, fence_width)
+        heading = _HEADING.match(line) if not fence_width else None
+        if heading is None:
+            lines.append(line)
+            continue
+
+        flush()
+        level = len(heading[1])
+        while path and path[-1][0] >= level:
+            path.pop()
+        if level > 1:
+            path.append((level, heading[2].strip()))
+
+    flush()
+    return chunks
+
+
+def _fence_width(line: str, opened: int) -> int:
+    marker = _FENCE.match(line.lstrip())
+    if not marker:
+        return opened
+    width = len(marker[1])
+    if not opened:
+        return width
+    return 0 if width >= opened and not marker[2].strip() else opened
+
+
+def _split_body(body: str, max_chars: int) -> list[str]:
+    if len(body) <= max_chars:
+        return [body]
+
+    blocks = []
+    lines = []
+    fence_width = 0
+    for line in body.splitlines():
+        fence_width = _fence_width(line, fence_width)
+        if line.strip() or fence_width:
+            lines.append(line)
+        elif lines:
+            blocks.append("\n".join(lines))
+            lines.clear()
+    if lines:
+        blocks.append("\n".join(lines))
+
+    pieces = []
+    current = ""
+    for block in blocks:
+        if current and len(current) + 2 + len(block) > max_chars:
+            pieces.append(current)
+            current = ""
+        if len(block) > max_chars:
+            # An oversized fenced block is indivisible. Only unbroken prose needs a hard cut.
+            if any(_FENCE.match(line.lstrip()) for line in block.splitlines()):
+                pieces.append(block)
+            else:
+                pieces.extend(block[i:i + max_chars] for i in range(0, len(block), max_chars))
+        else:
+            current = f"{current}\n\n{block}" if current else block
+    if current:
+        pieces.append(current)
+    return pieces
 
 
 def _chunk(page: dict, i: int, breadcrumb: str, text: str) -> dict:
